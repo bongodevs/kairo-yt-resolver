@@ -1,0 +1,24 @@
+{
+  "name": "kairo-yt-resolver",
+  "version": "0.1.0",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun run src/index.ts"
+  },
+  "dependencies": {
+    "astring": "^1.9.0",
+    "bgutils-js": "^4.0.3",
+    "googlevideo": "^5.2.0",
+    "hono": "^5.0.3",
+    "jsdom": "^26.1.0",
+    "meriyah": "^7.4.2",
+    "yt-dlp-ejs": "github:yt-dlp/ejs"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/jsdom": "^21.1.7"
+  }
+}

@@ -1,0 +1,22 @@
+services:
+  kairo-yt-resolver:
+    build: .
+    image: ghcr.io/bongodevs/kairo-yt-resolver:latest
+    container_name: kairo-yt-resolver
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 8787
+      YT_CACHE_DIR: /app/cache
+      WEBPO_URL: ${WEBPO_URL:-}
+      WEBPO_AUTH: ${WEBPO_AUTH:-}
+    ports:
+      - "8787:8787"
+    volumes:
+      - yt_resolver_cache:/app/cache
+      # - ./clients.json:/app/clients.json
+
+volumes:
+  yt_resolver_cache:

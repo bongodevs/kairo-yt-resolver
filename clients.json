@@ -1,0 +1,15 @@
+{
+  "clients": [
+    { "id": "TVHTML5", "enabled": true, "playback": true, "searching": false, "videoLoading": false, "playlistLoading": false, "sabr": true },
+    { "id": "WEB", "enabled": true, "playback": true, "searching": true, "videoLoading": true, "playlistLoading": true, "sabr": true },
+    { "id": "WEB_REMIX", "enabled": true, "playback": false, "searching": true, "videoLoading": true, "playlistLoading": true, "sabr": false },
+    { "id": "TVHTML5_SIMPLY", "enabled": true, "playback": true, "searching": false, "videoLoading": false, "playlistLoading": false, "sabr": true },
+    { "id": "WEB_EMBEDDED_PLAYER", "enabled": true, "playback": true, "searching": false, "videoLoading": true, "playlistLoading": false, "sabr": true },
+    { "id": "MWEB", "enabled": true, "playback": true, "searching": false, "videoLoading": true, "playlistLoading": true, "sabr": true },
+    { "id": "ANDROID_VR", "enabled": false, "searching": false },
+    { "id": "IOS", "enabled": false, "searching": false },
+    { "id": "ANDROID_MUSIC", "enabled": false, "searching": false, "playlistLoading": false },
+    { "id": "ANDROID", "enabled": false, "searching": false }
+  ],
+  "musicSearch": ["WEB_REMIX", "ANDROID_MUSIC"]
+}

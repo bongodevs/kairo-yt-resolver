@@ -1,0 +1,92 @@
+# kairo-yt-resolver
+
+YouTube resolver and SABR/PoToken service for Kairo. It resolves videos, playlists, mixes, and searches into direct CDN links, HLS manifests, or decrypted SABR audio streams, and mints WebPo tokens in-process with BotGuard (with optional remote WebPo delegation).
+
+## Setup
+
+Copy `.env.example` to `.env` and edit the values you need. Every supported variable is listed there with comments and defaults.
+
+```bash
+cp .env.example .env
+```
+
+The defaults work for local use. For a service exposed to other machines, set `API_TOKEN`. For authenticated YouTube requests, configure either the keys-api settings (`KEYS_API_URL` and `KEYS_API_TOKEN`) or direct credentials (`YT_REFRESH_TOKEN` / `YT_COOKIE`). In-process BotGuard WebPo minting runs by default; set `WEBPO_URL` only if you want to delegate it to another service.
+
+## Run with Bun
+
+Requires [Bun](https://bun.sh).
+
+```bash
+bun install
+bun run start
+```
+
+`bun run dev` runs the same entry point with auto-reload. The service listens on `HOST`/`PORT` from `.env` (default `http://127.0.0.1:8787`). You can typecheck the source with `bunx tsc --noEmit`.
+
+## Docker hosting
+
+### Docker Compose
+
+```bash
+cp .env.example .env
+# edit .env
+docker compose up -d --build
+```
+
+Compose builds the image from this repository, listens on port `8787`, and keeps the cipher/PoToken cache in the `yt_resolver_cache` volume. Check the logs with `docker compose logs -f` and stop it with `docker compose down`.
+
+### Docker without Compose
+
+```bash
+docker build -t kairo-yt-resolver .
+docker run -d --name kairo-yt-resolver \
+  -p 8787:8787 \
+  --env-file .env \
+  -e HOST=0.0.0.0 \
+  -e YT_CACHE_DIR=/app/cache \
+  -v yt_resolver_cache:/app/cache \
+  kairo-yt-resolver
+```
+
+## Health check
+
+```bash
+curl http://127.0.0.1:8787/health
+```
+
+`GET /health` returns the service status and cache counts. When `API_TOKEN` is set, send it as `Authorization: Bearer <token>` on every route except `/health`.
+
+## API
+
+### Resolver and playback (`/v1`)
+
+- `GET /v1/resolve?identifier=<url-or-query>&playlistLimit=100` — resolves videos, playlists, mixes, and searches (`ytsearch:<query>`, `ytmsearch:<query>`)
+- `GET /v1/stream?id=<videoId>[&client=<id>][&sabr=1]` — returns a playable stream descriptor (`direct`, `hls`, or `sabr`)
+- `GET /v1/sabr?id=<videoId>[&client=<id>][&itag=251][&startMs=0]` — streams decrypted SABR audio with seek support
+- `GET /v1/clients` — current client configuration; `PATCH /v1/clients[?save=1]` updates it; `POST /v1/clients/reload` reloads `clients.json`
+
+### Cipher helpers
+
+- `POST /get_sts` — `{ "player_url": "..." }`
+- `POST /decrypt_signature` — `{ "player_url": "...", "encrypted_signature": "...", "n_param": "..." }`
+- `POST /resolve_url` — `{ "stream_url": "...", "player_url": "...", "encrypted_signature": "...", "signature_key": "...", "n_param": "..." }`
+
+### WebPo / PoToken
+
+- `GET` or `POST /generate`, `/token`, `/get_pot` — mint a PoToken for `content_binding` / `contentBinding`, `videoId`, `visitorData`, and `client` (`refresh: true` or `bypass_cache: true` forces a new token)
+- `GET /ping`, `GET /minter_cache` — active minter attestation status, TTL, mint count, and cache size
+- `POST /invalidate_caches`, `POST /invalidate_it` — clear cached tokens or reset the active Integrity Token session
+
+### OAuth
+
+- `GET /oauth/status`
+- `POST /oauth/device`
+- `POST /oauth/token` — optional `{ "device_code": "..." }` or `{ "refresh_token": "..." }`
+
+## Credits
+
+Built with [`bgutils-js`](https://github.com/LuanRT/BgUtils), [`googlevideo`](https://github.com/LuanRT/googlevideo), [`yt-dlp/ejs`](https://github.com/yt-dlp/ejs), [`hono`](https://github.com/honojs/hono), and [`jsdom`](https://github.com/jsdom/jsdom). SABR and WebPo protocol research from [`youtube-source`](https://github.com/lavalink-devs/youtube-source) (MIT, Copyright (c) 2024 devoxin) and [`webpo-generator`](https://github.com/ashton045/webpo-generator) (GPL-3.0, Copyright (c) 2026 ashton045).
+
+## License
+
+GPL-3.0-or-later. See [`LICENSE`](LICENSE).

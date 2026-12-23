@@ -312,7 +312,7 @@ async function resolveStreamUncached(
     } catch (err) {
       const msg = errMsg(err);
       errors.push(`${client.id}: ${msg}`);
-      log.warn("stream", "client attempt failed", { id: videoId, client: client.id, error: msg });
+      log.debug("stream", "client attempt failed", { id: videoId, client: client.id, error: msg });
     }
   }
 
@@ -482,7 +482,7 @@ export async function resolveSabrHttpStream(
       }
       const msg = errMsg(err);
       errors.push(`${client.id}: ${msg}`);
-      log.warn("sabr", "client attempt failed", { id: videoId, client: client.id, error: msg });
+      log.debug("sabr", "client attempt failed", { id: videoId, client: client.id, error: msg });
     }
   }
 
@@ -741,7 +741,7 @@ async function tryClientPlayback(
       const probe = await probeDirectStream(streamUrl, streamHeaders);
       directOk = probe.ok;
       if (!probe.ok) {
-        log.warn("stream", "direct probe rejected", {
+        log.debug("stream", "direct probe rejected", {
           id: videoId,
           client: client.id,
           itag: chosen.itag,

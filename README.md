@@ -79,6 +79,7 @@ curl http://127.0.0.1:8787/health
 
 ### OAuth
 
+- `GET /oauth/login` — browser TV login page; open the Google device link, enter the code, and copy the returned refresh token into `YT_REFRESH_TOKEN` (use a burner account)
 - `GET /oauth/status`
 - `POST /oauth/device`
 - `POST /oauth/token` — optional `{ "device_code": "..." }` or `{ "refresh_token": "..." }`

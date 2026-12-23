@@ -34,6 +34,8 @@ export function requestLogger(): MiddlewareHandler {
     };
     if (status >= 500) {
       log.error("http", "request completed", fields);
+    } else if (status === 428) {
+      log.debug("http", "request completed", fields);
     } else if (status >= 400) {
       log.warn("http", "request completed", fields);
     } else {
@@ -58,7 +60,7 @@ export function apiAuth(apiToken: string): MiddlewareHandler {
 
 export const handleError: ErrorHandler = (err: Error, c: Context) => {
   if (err instanceof ResolverError) {
-    const level = err.status >= 500 ? log.error : log.warn;
+    const level = err.status >= 500 ? log.error : err.status === 428 ? log.debug : log.warn;
     level("http", "resolver error", {
       method: c.req.method,
       path: c.req.path,

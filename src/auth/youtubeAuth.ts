@@ -295,6 +295,8 @@ export async function startDeviceOAuth(): Promise<{
     body: JSON.stringify({
       client_id: oauthClientId(),
       scope: OAUTH_SCOPE,
+      device_id: crypto.randomUUID().replaceAll("-", ""),
+      device_model: "ytlr::",
     }),
     signal: AbortSignal.timeout(10_000),
   });

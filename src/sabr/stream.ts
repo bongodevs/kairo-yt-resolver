@@ -98,16 +98,19 @@ export function extractSabrFields(playerJson: any, fallbackVersion = ""): {
 }
 
 export function pickSabrAudioFormat(formats: SabrFormat[]): SabrFormat | undefined {
+  const originalFormats = formats.filter((format) => format.isOriginal === true);
+  const candidates = originalFormats.length > 0 ? originalFormats : formats;
+
   return (
-    chooseFormat(formats, undefined, {
+    chooseFormat(candidates, undefined, {
       isAudio: true,
       preferredAudioCodec: "opus",
     }) ??
-    chooseFormat(formats, undefined, {
+    chooseFormat(candidates, undefined, {
       isAudio: true,
       preferredAudioCodec: "aac",
     }) ??
-    chooseFormat(formats, undefined, { isAudio: true })
+    chooseFormat(candidates, undefined, { isAudio: true })
   );
 }
 

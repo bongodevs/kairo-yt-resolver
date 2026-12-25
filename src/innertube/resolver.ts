@@ -82,6 +82,7 @@ interface FormatCandidate {
   url?: string;
   signatureCipher?: string;
   isDefaultAudio: boolean;
+  isOriginalAudio: boolean;
   isAudioOnly: boolean;
 }
 
@@ -809,7 +810,7 @@ function resolveCipherFormat(signatureCipher: string, playerUrl?: string): Promi
   });
 }
 
-function collectFormats(streaming: any): FormatCandidate[] {
+export function collectFormats(streaming: any): FormatCandidate[] {
   const out: FormatCandidate[] = [];
   const push = (fmt: any, isAdaptive: boolean) => {
     if (!fmt || (typeof fmt.url !== "string" && typeof fmt.signatureCipher !== "string")) {
@@ -819,6 +820,9 @@ function collectFormats(streaming: any): FormatCandidate[] {
     const itag = Number(fmt.itag ?? 0);
     const isAudioOnly = mimeType.startsWith("audio/");
     if (!isAudioOnly && itag !== 18) return;
+    const audioTrackName = String(fmt.audioTrack?.displayName ?? "").toLowerCase();
+    const isOriginalAudio =
+      audioTrackName.includes("original") && !audioTrackName.includes("descriptive");
 
     out.push({
       itag,
@@ -827,6 +831,7 @@ function collectFormats(streaming: any): FormatCandidate[] {
       url: fmt.url,
       signatureCipher: fmt.signatureCipher,
       isDefaultAudio: fmt.audioTrack?.audioIsDefault !== false,
+      isOriginalAudio,
       isAudioOnly: isAdaptive || isAudioOnly,
     });
   };
@@ -836,11 +841,13 @@ function collectFormats(streaming: any): FormatCandidate[] {
   return out;
 }
 
-function pickBestFormat(candidates: FormatCandidate[]): FormatCandidate {
+export function pickBestFormat(candidates: FormatCandidate[]): FormatCandidate {
+  const hasOriginalAudio = candidates.some((candidate) => candidate.isOriginalAudio);
   const score = (f: FormatCandidate): number => {
     let s = 0;
     if (f.isAudioOnly) s += 10_000_000;
     if (f.isDefaultAudio) s += 5_000_000;
+    if (hasOriginalAudio && f.isOriginalAudio) s += 15_000_000;
     if (f.mimeType.includes("audio/webm")) s += 1_000_000;
     else if (f.mimeType.includes("audio/mp4")) s += 500_000;
     return s + Math.min(f.bitrate, 499_999);

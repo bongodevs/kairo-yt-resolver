@@ -53,6 +53,7 @@ export const TV_CLIENT: ClientProfile = {
   params: WEB_PLAYER_PARAMS,
   applyPoToken: true,
   supportsOAuth: true,
+  oauthClient: "TV",
   requiresAuth: true,
   useSignatureTimestamp: true,
   supportsSabr: true,

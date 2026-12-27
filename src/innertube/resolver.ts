@@ -1,6 +1,8 @@
 import {
+  type AuthTarget,
   getYoutubeAuth,
   hasAuthConfigured,
+  hasAuthConfiguredFor,
   reportAuthFailure,
   type YoutubeAuthLease,
 } from "../auth/youtubeAuth.ts";
@@ -496,8 +498,11 @@ export async function resolveSabrHttpStream(
   );
 }
 
+function isClientRunnable(client: ClientProfile): boolean {
+  return !client.requiresAuth || hasAuthConfiguredFor(client);
+}
+
 function selectClients(clientId: string | undefined, sabrOnly: boolean): ClientProfile[] {
-  const authEnabled = hasAuthConfigured();
   if (clientId) {
     const profile = getClientProfile(clientId);
     if (!profile) {
@@ -512,7 +517,7 @@ function selectClients(clientId: string | undefined, sabrOnly: boolean): ClientP
     }
     return [profile];
   }
-  let pool = getClientsFor("playback").filter((c) => !c.requiresAuth || authEnabled);
+  let pool = getClientsFor("playback").filter(isClientRunnable);
   if (sabrOnly) {
     pool = pool.filter(isSabrAllowed);
   }
@@ -523,17 +528,19 @@ async function runWithAuthRetry<T>(
   client: ClientProfile,
   fn: (auth: YoutubeAuthLease | null) => Promise<T | null>,
 ): Promise<T | null> {
-  const authEnabled = hasAuthConfigured();
-  const wantsAuth = Boolean((client.supportsOAuth || client.supportsCookie) && authEnabled);
+  const wantsOAuth = Boolean(client.supportsOAuth && hasAuthConfiguredFor(client, "oauth"));
+  const wantsCookie = Boolean(client.supportsCookie && hasAuthConfiguredFor(client, "cookie"));
+  const wantsAuth = wantsOAuth || wantsCookie;
+  const authTarget: AuthTarget = wantsOAuth ? (client.oauthClient ?? "TV") : "COOKIE";
   let attempts = wantsAuth ? 2 : 1;
   let forceRefresh = false;
 
   while (attempts > 0) {
     attempts -= 1;
-    const auth = wantsAuth ? await getYoutubeAuth(forceRefresh) : null;
+    const auth = wantsAuth ? await getYoutubeAuth(authTarget, forceRefresh) : null;
     if (
       client.requiresAuth &&
-      (!auth || !(client.supportsOAuth && auth.authorization) && !(client.supportsCookie && auth.cookie))
+      (!auth || (!(client.supportsOAuth && auth.authorization) && !(client.supportsCookie && auth.cookie)))
     ) {
       return null;
     }
@@ -723,9 +730,11 @@ async function tryClientPlayback(
       return { sabr: sabrCandidate, pot: potUsed, auth: authSource, authKey, cipher: false };
     }
     cipherUsed = Boolean(chosen.signatureCipher);
-    const resolvedRaw = chosen.url
-      ? await resolvePlaybackUrl({ streamUrl: chosen.url, playerUrl })
-      : await resolveCipherFormat(chosen.signatureCipher!, playerUrl);
+    const resolvedRaw = chosen.signatureCipher
+      ? await resolveCipherFormat(chosen.signatureCipher, playerUrl)
+      : client.useSignatureTimestamp
+        ? await resolvePlaybackUrl({ streamUrl: chosen.url!, playerUrl })
+        : chosen.url!;
 
     const finalUrl = new URL(resolvedRaw);
     if (poToken && !finalUrl.searchParams.has("pot")) {
@@ -863,9 +872,8 @@ async function searchWithClients(
   run: (client: ClientProfile, auth: YoutubeAuthLease | null) => Promise<any[]>,
 ) {
   const start = Date.now();
-  const authEnabled = hasAuthConfigured();
   for (const client of clients) {
-    if (client.requiresAuth && !authEnabled) continue;
+    if (!isClientRunnable(client)) continue;
     try {
       const tracks = await runWithAuthRetry(client, async (auth) => {
         const parsed = await run(client, auth);
@@ -933,7 +941,7 @@ function searchMusic(query: string) {
 async function loadVideoMetadata(videoId: string, music = false) {
   const start = Date.now();
   const authEnabled = hasAuthConfigured();
-  const configured = clientsFor("video", music).filter((c) => !c.requiresAuth || authEnabled);
+  const configured = clientsFor("video", music).filter(isClientRunnable);
 
   // If the first two configured clients are unauthenticated native clients, race for the fastest valid meta.
   let remaining = configured;
@@ -1081,8 +1089,7 @@ async function loadMix(mixId: string, selectedVideoId?: string, music = false) {
   }
 
   const start = Date.now();
-  const authEnabled = hasAuthConfigured();
-  const clients = clientsFor("playlist", music).filter((c) => !c.requiresAuth || authEnabled);
+  const clients = clientsFor("playlist", music).filter(isClientRunnable);
   for (const client of clients) {
     try {
       const mix = await runWithAuthRetry(client, async (auth) => {
@@ -1138,8 +1145,7 @@ async function loadPlaylist(
 ) {
   const start = Date.now();
   const cap = Math.max(1, Math.min(limit, 1000));
-  const authEnabled = hasAuthConfigured();
-  const clients = clientsFor("playlist", music).filter((c) => !c.requiresAuth || authEnabled);
+  const clients = clientsFor("playlist", music).filter(isClientRunnable);
 
   for (const client of clients) {
     let pages = 1;
@@ -1169,9 +1175,10 @@ async function loadPlaylist(
         if (shelf) {
           videoList = shelf;
         } else {
-          sections =
-            json?.contents?.twoColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content
-              ?.sectionListRenderer?.contents;
+          const browseTabs =
+            json?.contents?.twoColumnBrowseResultsRenderer?.tabs ??
+            json?.contents?.singleColumnBrowseResultsRenderer?.tabs;
+          sections = browseTabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents;
           if (!Array.isArray(sections) || sections.length === 0) return null;
 
           const firstItems = (sections[0] as any)?.itemSectionRenderer?.contents;

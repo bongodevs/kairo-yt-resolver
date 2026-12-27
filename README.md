@@ -10,7 +10,7 @@ Copy `.env.example` to `.env` and edit the values you need. Every supported vari
 cp .env.example .env
 ```
 
-The defaults work for local use. For a service exposed to other machines, set `API_TOKEN`. For authenticated YouTube requests, configure either the keys-api settings (`KEYS_API_URL` and `KEYS_API_TOKEN`) or direct credentials (`YT_REFRESH_TOKEN` / `YT_COOKIE`). In-process BotGuard WebPo minting runs by default; set `WEBPO_URL` only if you want to delegate it to another service.
+The defaults work for local use. For a service exposed to other machines, set `API_TOKEN`. For authenticated YouTube requests, configure either the keys-api settings (`KEYS_API_URL` and `KEYS_API_TOKEN`; uses `youtube/tv`, `youtube/vr`, `youtube/cookie` automatically when populated, falling back to `KEYS_API_PROVIDER`) or direct credentials (`YT_REFRESH_TOKEN`, `YT_VR_REFRESH_TOKEN`, `YT_COOKIE`). In-process BotGuard WebPo minting runs by default; set `WEBPO_URL` only if you want to delegate it to another service.
 
 ## Run with Bun
 
@@ -79,10 +79,10 @@ curl http://127.0.0.1:8787/health
 
 ### OAuth
 
-- `GET /oauth/login` — browser TV login page; open the Google device link, enter the code, and copy the returned refresh token into `YT_REFRESH_TOKEN` (use a burner account)
-- `GET /oauth/status`
-- `POST /oauth/device`
-- `POST /oauth/token` — optional `{ "device_code": "..." }` or `{ "refresh_token": "..." }`
+- `GET /oauth/login` (or `GET /oauth/vr/login` / `?client=vr`) — browser TV/VR login page; open the Google device link, enter the code, and copy the returned refresh token into `YT_REFRESH_TOKEN` or `YT_VR_REFRESH_TOKEN` (use a burner account)
+- `GET /oauth/status` (or `GET /oauth/vr/status`)
+- `POST /oauth/device` (or `POST /oauth/vr/device`) — optional `{ "client": "TV" | "VR" }` (or `?client=vr`, defaults to `"TV"`)
+- `POST /oauth/token` (or `POST /oauth/vr/token`) — `{ "client": "TV" | "VR", "device_code": "..." }` or `{ "client": "TV" | "VR", "refresh_token": "..." }`
 
 ## Credits
 

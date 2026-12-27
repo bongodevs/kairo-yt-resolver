@@ -1,3 +1,5 @@
+export type OauthClientType = "TV" | "VR";
+
 export interface ClientProfile {
   id: string;
   numericId: string;
@@ -11,6 +13,7 @@ export interface ClientProfile {
   params?: string;
   applyPoToken?: boolean;
   supportsOAuth?: boolean;
+  oauthClient?: OauthClientType;
   supportsCookie?: boolean;
   requiresAuth?: boolean;
   omitBotguardData?: boolean;

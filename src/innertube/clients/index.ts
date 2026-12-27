@@ -18,7 +18,7 @@ import { WEB_REMIX_CLIENT } from "./music.ts";
 import { MWEB_CLIENT } from "./mweb.ts";
 import { TV_CLIENT, fetchLivingRoomPoTokenId } from "./tv.ts";
 import { TV_SIMPLY_CLIENT } from "./tvHtml5Simply.ts";
-import { type ClientProfile, getDynamicWebConfig } from "./types.ts";
+import { type ClientProfile, type OauthClientType, getDynamicWebConfig } from "./types.ts";
 import { WEB_CLIENT } from "./web.ts";
 import { WEB_EMBEDDED_CLIENT } from "./webEmbedded.ts";
 
@@ -46,4 +46,5 @@ export {
   type ClientEntryConfig,
   type ClientProfile,
   type ClientsJsonConfig,
+  type OauthClientType,
 };

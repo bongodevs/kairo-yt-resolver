@@ -1,5 +1,5 @@
 import { createApp } from "./api/app.ts";
-import { hasAuthConfigured, warmAuthPool } from "./auth/youtubeAuth.ts";
+import { hasAuthConfigured, hasAuthConfiguredFor, warmAuthPool } from "./auth/youtubeAuth.ts";
 import { getPlayerSolver, initializeCipherCache } from "./cipher/ejs.ts";
 import { getClientsFor, fetchLivingRoomPoTokenId } from "./innertube/clients/index.ts";
 import { errMsg, log } from "./log.ts";
@@ -20,7 +20,7 @@ const server = Bun.serve({
 
 const authEnabled = hasAuthConfigured();
 const playbackClients = getClientsFor("playback")
-  .filter((c) => !c.requiresAuth || authEnabled)
+  .filter((c) => !c.requiresAuth || hasAuthConfiguredFor(c))
   .map((c) => c.id)
   .join(",");
 

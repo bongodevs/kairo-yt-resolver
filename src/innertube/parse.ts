@@ -360,7 +360,8 @@ export function parseMixPlaylist(
       ?.watchNextTabbedResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.musicQueueRenderer;
   const playlist =
     queue?.content?.playlistPanelRenderer ??
-    json?.contents?.twoColumnWatchNextResults?.playlist?.playlist;
+    json?.contents?.twoColumnWatchNextResults?.playlist?.playlist ??
+    json?.contents?.singleColumnWatchNextResults?.playlist?.playlist;
   if (!playlist || !Array.isArray(playlist.contents)) return null;
 
   const isMusic = music || Boolean(queue);

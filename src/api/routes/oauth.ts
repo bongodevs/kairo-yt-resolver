@@ -1,9 +1,12 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import {
   exchangeOrSetOAuthToken,
   getAuthStatus,
+  getTargetAuthStatus,
+  normalizeOauthClient,
   startDeviceOAuth,
 } from "../../auth/youtubeAuth.ts";
+import type { OauthClientType } from "../../innertube/clients/types.ts";
 
 const HTML_ESCAPES: Record<string, string> = {
   "&": "&amp;",
@@ -18,13 +21,18 @@ function escapeHtml(value: string): string {
 }
 
 function loginPage(flow: {
+  client: OauthClientType;
   deviceCode: string;
   userCode: string;
   verificationUrl: string;
   expiresIn: number;
   interval: number;
 }): string {
+  const isVr = flow.client === "VR";
+  const title = isVr ? "YouTube VR Login" : "YouTube TV Login";
+  const envVar = isVr ? "YT_VR_REFRESH_TOKEN" : "YT_REFRESH_TOKEN";
   const payload = JSON.stringify({
+    client: flow.client,
     deviceCode: flow.deviceCode,
     interval: flow.interval,
     expiresIn: flow.expiresIn,
@@ -37,7 +45,7 @@ function loginPage(flow: {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>YouTube TV Login</title>
+<title>${title}</title>
 <style>
   :root { color-scheme: light dark; --bg: #eef0f4; --card: #fff; --text: #171a21; --muted: #5d6472; --line: #d9dde5; --accent: #c4161c; }
   @media (prefers-color-scheme: dark) {
@@ -60,7 +68,7 @@ function loginPage(flow: {
 </head>
 <body>
 <main>
-  <h1>YouTube TV Login</h1>
+  <h1>${title}</h1>
   <p class="warn">Use a burner account, not your main account.</p>
 
   <section id="pending">
@@ -71,7 +79,7 @@ function loginPage(flow: {
   </section>
 
   <section id="done" hidden>
-    <p>Add this refresh token as <strong>YT_REFRESH_TOKEN</strong>. Keep it secret.</p>
+    <p>Add this refresh token as <strong>${envVar}</strong>. Keep it secret.</p>
     <code id="token"></code>
     <button id="copy-token" class="btn primary" type="button">Copy token</button>
   </section>
@@ -126,7 +134,7 @@ function loginPage(flow: {
       res = await fetch("/oauth/token", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ device_code: flow.deviceCode }),
+        body: JSON.stringify({ client: flow.client, device_code: flow.deviceCode }),
       });
       data = await res.json().catch(() => ({}));
     } catch {
@@ -158,31 +166,47 @@ function loginPage(flow: {
 </html>`;
 }
 
+async function handleLogin(c: Context, defaultClient: OauthClientType) {
+  const client = normalizeOauthClient(c.req.query("client") ?? defaultClient);
+  c.header("Cache-Control", "no-store");
+  return c.html(loginPage(await startDeviceOAuth(client)));
+}
+
+async function handleDevice(c: Context, defaultClient: OauthClientType) {
+  const body = (await c.req.json().catch(() => ({}))) as { client?: string };
+  const client = normalizeOauthClient(body.client ?? c.req.query("client") ?? defaultClient);
+  return c.json(await startDeviceOAuth(client));
+}
+
+async function handleToken(c: Context, defaultClient: OauthClientType) {
+  const body = (await c.req.json().catch(() => ({}))) as {
+    client?: string;
+    device_code?: string;
+    refresh_token?: string;
+  };
+  const client = normalizeOauthClient(body.client ?? c.req.query("client") ?? defaultClient);
+  c.header("Cache-Control", "no-store");
+  return c.json(
+    await exchangeOrSetOAuthToken({
+      client,
+      deviceCode: body.device_code,
+      refreshToken: body.refresh_token,
+    }),
+  );
+}
+
 export function oauthRoutes(): Hono {
   const app = new Hono();
 
   app.get("/status", (c) => c.json(getAuthStatus()));
+  app.get("/login", (c) => handleLogin(c, "TV"));
+  app.post("/device", (c) => handleDevice(c, "TV"));
+  app.post("/token", (c) => handleToken(c, "TV"));
 
-  app.get("/login", async (c) => {
-    c.header("Cache-Control", "no-store");
-    return c.html(loginPage(await startDeviceOAuth()));
-  });
-
-  app.post("/device", async (c) => c.json(await startDeviceOAuth()));
-
-  app.post("/token", async (c) => {
-    const body = (await c.req.json().catch(() => ({}))) as {
-      device_code?: string;
-      refresh_token?: string;
-    };
-    c.header("Cache-Control", "no-store");
-    return c.json(
-      await exchangeOrSetOAuthToken({
-        deviceCode: body.device_code,
-        refreshToken: body.refresh_token,
-      }),
-    );
-  });
+  app.get("/vr/status", (c) => c.json(getTargetAuthStatus("VR")));
+  app.get("/vr/login", (c) => handleLogin(c, "VR"));
+  app.post("/vr/device", (c) => handleDevice(c, "VR"));
+  app.post("/vr/token", (c) => handleToken(c, "VR"));
 
   return app;
 }

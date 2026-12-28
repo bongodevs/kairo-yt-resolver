@@ -21,6 +21,7 @@ export interface SabrCandidate {
   formats: SabrFormat[];
   heartbeatParams?: HeartbeatParams;
   activeVersion: string;
+  isLive?: boolean;
   isPostLiveDvr: boolean;
   playerUrl?: string;
   sts?: string;
@@ -306,7 +307,8 @@ export async function openSabrAudioStream(
       ...(typeof opts.startTimeMs === "number" && opts.startTimeMs > 0
         ? { startTimeMs: opts.startTimeMs }
         : {}),
-      isPostLiveDvr: opts.isPostLiveDvr,
+      // Live broadcasts must start at the live edge unless an explicit DVR offset was requested.
+      isPostLiveDvr: opts.isLive ? false : opts.isPostLiveDvr,
     });
   } catch (err) {
     cleanup();

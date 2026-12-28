@@ -294,7 +294,7 @@ async function resolveStreamUncached(
         return attempt.stream;
       }
       if (attempt.sabr) {
-        if (opts.preferSabr || client.requiresAuth) {
+        if (opts.preferSabr || client.requiresAuth || attempt.sabr.isLive) {
           const desc = formatSabrDescriptor(videoId, attempt.sabr, opts.baseUrl);
           log.info("stream", "playback ready", {
             id: videoId,
@@ -302,7 +302,11 @@ async function resolveStreamUncached(
             format: "sabr",
             itag: attempt.sabr.selectedFormat.itag,
             mime: shortMime(attempt.sabr.selectedFormat.mimeType),
-            source: opts.preferSabr ? "prefer-sabr" : "auth-sabr",
+            source: opts.preferSabr
+              ? "prefer-sabr"
+              : attempt.sabr.isLive
+                ? "live-sabr"
+                : "auth-sabr",
             pot: attempt.pot,
             auth: attempt.auth,
             key: attempt.authKey,
@@ -672,21 +676,6 @@ async function tryClientPlayback(
 
   const authKey = auth?.keyName ?? auth?.keyId;
 
-  if (!sabrWanted && isLive && typeof streaming.hlsManifestUrl === "string" && streaming.hlsManifestUrl) {
-    return {
-      stream: {
-        url: streaming.hlsManifestUrl,
-        format: "hls",
-        headers: { "User-Agent": client.userAgent },
-        client: client.id,
-      },
-      pot: potUsed,
-      auth: authSource,
-      authKey,
-      cipher: false,
-    };
-  }
-
   let sabrCandidate: SabrCandidate | undefined;
   if (isSabrAllowed(client)) {
     const fields = extractSabrFields(json, client.clientVersion);
@@ -700,6 +689,7 @@ async function tryClientPlayback(
           formats: fields.formats,
           heartbeatParams: fields.heartbeatParams,
           activeVersion: fields.activeVersion,
+          isLive,
           isPostLiveDvr: fields.isPostLiveDvr,
           playerUrl,
           sts,
@@ -713,8 +703,33 @@ async function tryClientPlayback(
     }
   }
 
-  if (sabrWanted && sabrCandidate) {
+  if ((sabrWanted || isLive) && sabrCandidate) {
     return { sabr: sabrCandidate, pot: potUsed, auth: authSource, authKey, cipher: false };
+  }
+
+  if (!sabrWanted && isLive && typeof streaming.hlsManifestUrl === "string" && streaming.hlsManifestUrl) {
+    const streamHeaders = { "User-Agent": client.userAgent };
+    const hlsProbe = await probeHlsStream(streaming.hlsManifestUrl, streamHeaders);
+    if (hlsProbe.ok) {
+      return {
+        stream: {
+          url: hlsProbe.url,
+          format: "hls",
+          headers: streamHeaders,
+          client: client.id,
+        },
+        pot: potUsed,
+        auth: authSource,
+        authKey,
+        cipher: false,
+      };
+    }
+    log.debug("stream", "live HLS probe rejected", {
+      id: videoId,
+      client: client.id,
+      status: hlsProbe.status,
+      error: hlsProbe.error,
+    });
   }
 
   let directStream: StreamResponse | undefined;
@@ -803,6 +818,97 @@ async function probeDirectStream(
   } catch (err) {
     return { ok: false, error: errMsg(err) };
   }
+}
+
+async function probeHlsStream(
+  masterUrl: string,
+  headers: Record<string, string>,
+): Promise<{ ok: boolean; url: string; status?: number; error?: string }> {
+  try {
+    const masterRes = await fetch(masterUrl, {
+      headers,
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (!masterRes.ok) {
+      await masterRes.body?.cancel().catch(() => {});
+      return { ok: false, url: masterUrl, status: masterRes.status };
+    }
+    const masterBody = await masterRes.text();
+    const audioUrl = pickMasterAudioPlaylistUrl(masterBody, masterUrl);
+    const targetUrl = audioUrl ?? pickLowestVariantUrl(masterBody, masterUrl) ?? masterUrl;
+
+    let mediaBody = masterBody;
+    if (targetUrl !== masterUrl) {
+      const mediaRes = await fetch(targetUrl, {
+        headers,
+        signal: AbortSignal.timeout(4_000),
+      });
+      if (!mediaRes.ok) {
+        await mediaRes.body?.cancel().catch(() => {});
+        return { ok: false, url: targetUrl, status: mediaRes.status };
+      }
+      mediaBody = await mediaRes.text();
+    }
+
+    const firstSeg = mediaBody
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0 && !l.startsWith("#"));
+    if (!firstSeg) {
+      return { ok: false, url: targetUrl, error: "empty HLS media playlist" };
+    }
+    const segUrl = new URL(firstSeg, targetUrl).toString();
+    const segRes = await fetch(segUrl, {
+      headers,
+      signal: AbortSignal.timeout(4_000),
+    });
+    const ok = segRes.status === 200 || segRes.status === 206;
+    await segRes.body?.cancel().catch(() => {});
+    return ok
+      ? { ok: true, url: audioUrl ?? masterUrl, status: segRes.status }
+      : { ok: false, url: targetUrl, status: segRes.status };
+  } catch (err) {
+    return { ok: false, url: masterUrl, error: errMsg(err) };
+  }
+}
+
+function pickMasterAudioPlaylistUrl(master: string, baseUrl: string): string | null {
+  let fallback: string | null = null;
+  let defaultAudio: string | null = null;
+  for (const raw of master.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line.startsWith("#EXT-X-MEDIA:") || !line.includes("TYPE=AUDIO")) continue;
+    const uriMatch = line.match(/URI="([^"]+)"/);
+    if (!uriMatch?.[1]) continue;
+    const resolved = new URL(uriMatch[1], baseUrl).toString();
+    if (line.includes("DEFAULT=YES")) {
+      defaultAudio = resolved;
+    } else if (!fallback) {
+      fallback = resolved;
+    }
+  }
+  return defaultAudio ?? fallback;
+}
+
+function pickLowestVariantUrl(master: string, baseUrl: string): string | null {
+  let best: { bw: number; url: string } | null = null;
+  let pendingBw: number | null = null;
+  for (const raw of master.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith("#EXT-X-STREAM-INF:")) {
+      const m = line.match(/BANDWIDTH=(\d+)/);
+      pendingBw = m ? Number.parseInt(m[1], 10) : 0;
+    } else if (!line.startsWith("#")) {
+      const bw = pendingBw ?? 0;
+      pendingBw = null;
+      const resolved = new URL(line, baseUrl).toString();
+      if (!best || bw < best.bw) {
+        best = { bw, url: resolved };
+      }
+    }
+  }
+  return best?.url ?? null;
 }
 
 function resolveCipherFormat(signatureCipher: string, playerUrl?: string): Promise<string> {

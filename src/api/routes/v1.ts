@@ -6,6 +6,7 @@ import {
 } from "../../innertube/clients/index.ts";
 import {
   resolveIdentifier,
+  resolveLiveHttpStream,
   resolvePlayableStream,
   resolveSabrHttpStream,
 } from "../../innertube/resolver.ts";
@@ -63,6 +64,31 @@ export function v1Routes(): Hono {
     }
 
     return new Response(audioStream, { status: 200, headers });
+  });
+
+  app.get("/live", async (c) => {
+    const videoId = c.req.query("id")?.trim() ?? "";
+    if (!videoId) {
+      return c.json({ message: "missing id query parameter", severity: "common" }, 400);
+    }
+    const clientId = c.req.query("client")?.trim() || undefined;
+    const itagRaw = c.req.query("itag");
+    const preferredItag = itagRaw ? Number.parseInt(itagRaw, 10) || undefined : undefined;
+
+    const { audioStream, mimeType, itag } = await resolveLiveHttpStream(videoId, {
+      clientId,
+      preferredItag,
+      signal: c.req.raw.signal,
+    });
+
+    return new Response(audioStream, {
+      status: 200,
+      headers: {
+        "Content-Type": mimeType || "audio/mp4",
+        "Cache-Control": "no-store",
+        "X-Live-Itag": String(itag),
+      },
+    });
   });
 
   app.get("/clients", (c) => c.json(getClientsConfig()));

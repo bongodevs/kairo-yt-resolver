@@ -58,6 +58,11 @@ const sabrCandidateCache = new BoundedCache<{ sabr: SabrCandidate; cachedUntil: 
   64,
   { expiresAt: (entry) => entry.cachedUntil },
 );
+const liveCandidateCache = new BoundedCache<{ live: LiveSegmentCandidate; cachedUntil: number }>(
+  "live",
+  64,
+  { expiresAt: (entry) => entry.cachedUntil },
+);
 const inFlightStreams = new Map<string, Promise<StreamResponse>>();
 
 export function streamCacheStats() {
@@ -69,12 +74,41 @@ function getCachedStream(videoId: string): StreamResponse | null {
 }
 
 function cacheDirectStream(videoId: string, stream: StreamResponse): void {
-  if (stream.format === "sabr") return;
+  if (stream.format === "sabr" || isSegmentedLiveUrl(stream.url)) return;
   const until = stream.expiresAt
     ? Math.min(Date.now() + STREAM_CACHE_TTL_MS, stream.expiresAt - 60_000)
     : Date.now() + STREAM_CACHE_TTL_MS;
   if (until <= Date.now()) return;
   streamCache.set(videoId, { stream, cachedUntil: until });
+}
+
+function isLiveResponse(json: any): boolean {
+  if (Boolean(json?.videoDetails?.isLive)) return true;
+  const status = json?.playabilityStatus?.status;
+  const reason = String(json?.playabilityStatus?.reason ?? "");
+  return status === "OK" && reason.includes("This live event has ended");
+}
+
+function isSegmentedLiveUrl(rawUrl: string): boolean {
+  try {
+    const params = new URL(rawUrl).searchParams;
+    return (
+      params.get("noclen") === "1" ||
+      params.get("live") === "1" ||
+      params.get("source") === "yt_live_broadcast" ||
+      params.get("source") === "yt_premiere_broadcast"
+    );
+  } catch {
+    return rawUrl.includes("noclen=1") || rawUrl.includes("live=1");
+  }
+}
+
+interface LiveSegmentCandidate {
+  client: ClientProfile;
+  url: string;
+  headers: Record<string, string>;
+  itag: number;
+  mimeType: string;
 }
 
 interface FormatCandidate {
@@ -91,6 +125,7 @@ interface FormatCandidate {
 interface PlayerAttemptResult {
   stream?: StreamResponse;
   sabr?: SabrCandidate;
+  liveSegment?: LiveSegmentCandidate;
   pot: boolean;
   auth: string;
   authKey?: string;
@@ -292,6 +327,22 @@ async function resolveStreamUncached(
           elapsed_ms: Date.now() - start,
         });
         return attempt.stream;
+      }
+      if (attempt.liveSegment) {
+        const desc = formatLiveDescriptor(videoId, attempt.liveSegment, opts.baseUrl);
+        log.info("stream", "playback ready", {
+          id: videoId,
+          client: attempt.liveSegment.client.id,
+          format: "live",
+          itag: attempt.liveSegment.itag,
+          mime: shortMime(attempt.liveSegment.mimeType),
+          source: opts.clientId ? "explicit" : "live-mpeg",
+          pot: attempt.pot,
+          auth: attempt.auth,
+          key: attempt.authKey,
+          elapsed_ms: Date.now() - start,
+        });
+        return desc;
       }
       if (attempt.sabr) {
         if (opts.preferSabr || client.requiresAuth || attempt.sabr.isLive) {
@@ -577,6 +628,231 @@ async function runWithAuthRetry<T>(
   return null;
 }
 
+function formatLiveDescriptor(
+  videoId: string,
+  live: LiveSegmentCandidate,
+  baseUrl = "",
+): StreamResponse {
+  liveCandidateCache.set(`${videoId}:${live.client.id}`, {
+    live,
+    cachedUntil: Date.now() + SABR_CANDIDATE_TTL_MS,
+  });
+  const origin = baseUrl.replace(/\/+$/, "");
+  const params = new URLSearchParams({
+    id: videoId,
+    client: live.client.id,
+    itag: String(live.itag),
+  });
+  return {
+    url: `${origin}/v1/live?${params.toString()}`,
+    format: "direct",
+    headers: live.headers,
+    client: live.client.id,
+    itag: live.itag,
+    mimeType: live.mimeType,
+  };
+}
+
+export function stripLeadingInitBoxes(buf: Uint8Array): Uint8Array {
+  let pos = 0;
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  while (pos + 8 <= buf.byteLength) {
+    const size = view.getUint32(pos, false);
+    if (size < 8 || pos + size > buf.byteLength) break;
+    const box = String.fromCharCode(buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7]);
+    if (box === "moof" || box === "mdat") {
+      return pos === 0 ? buf : buf.subarray(pos);
+    }
+    if (box === "ftyp" || box === "moov" || box === "sidx" || box === "emsg" || box === "free" || box === "skip") {
+      pos += size;
+      continue;
+    }
+    break;
+  }
+  return buf;
+}
+
+function extractSequenceNumber(buf: Uint8Array): number | null {
+  const head = Buffer.from(buf.subarray(0, Math.min(buf.byteLength, 4096))).toString("latin1");
+  const m = /Sequence-Number:\s*(\d+)/.exec(head);
+  if (!m?.[1]) return null;
+  const seq = Number.parseInt(m[1], 10);
+  return Number.isFinite(seq) ? seq : null;
+}
+
+async function fetchLiveSegmentChunk(
+  url: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<{ status: number; finalUrl: string; data: Uint8Array }> {
+  const res = await fetch(url, {
+    headers,
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000),
+  });
+  const finalUrl = res.url || url;
+  if (res.status === 204) {
+    await res.body?.cancel().catch(() => {});
+    return { status: 204, finalUrl, data: new Uint8Array() };
+  }
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
+    throw new ResolverError(`Live segment HTTP ${res.status}`, 502, "suspicious");
+  }
+  const data = new Uint8Array(await res.arrayBuffer());
+  return { status: res.status, finalUrl, data };
+}
+
+function buildLiveSegmentUrl(baseUrl: string, rn: number, sq?: number): string {
+  const u = new URL(baseUrl);
+  u.searchParams.set("rn", String(rn));
+  if (sq !== undefined) {
+    u.searchParams.set("rbuf", "0");
+    u.searchParams.set("sq", String(sq));
+  }
+  return u.toString();
+}
+
+async function openLiveSegmentStream(
+  candidate: LiveSegmentCandidate,
+  signal?: AbortSignal,
+): Promise<{ audioStream: ReadableStream<Uint8Array>; mimeType: string; itag: number }> {
+  let finalUrl = candidate.url;
+  const initial = await fetchLiveSegmentChunk(buildLiveSegmentUrl(finalUrl, 0), candidate.headers, signal);
+  if (initial.data.byteLength === 0) {
+    throw new ResolverError("Live segment stream returned empty initial chunk", 502, "suspicious");
+  }
+  finalUrl = initial.finalUrl;
+  let seq = extractSequenceNumber(initial.data);
+  let rn = 0;
+  let lead: Uint8Array | undefined = initial.data;
+
+  const audioStream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (lead) {
+        const chunk = lead;
+        lead = undefined;
+        controller.enqueue(chunk);
+        return;
+      }
+      if (seq === null || signal?.aborted) {
+        controller.close();
+        return;
+      }
+
+      rn += 1;
+      const nextSq = seq + 1;
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        if (signal?.aborted) {
+          controller.close();
+          return;
+        }
+        const seg = await fetchLiveSegmentChunk(
+          buildLiveSegmentUrl(finalUrl, rn, nextSq),
+          candidate.headers,
+          signal,
+        );
+        finalUrl = seg.finalUrl;
+        if (seg.status === 204 || seg.data.byteLength === 0) {
+          await new Promise((r) => setTimeout(r, 250));
+          continue;
+        }
+        seq = extractSequenceNumber(seg.data) ?? nextSq;
+        const payload = stripLeadingInitBoxes(seg.data);
+        if (payload.byteLength > 0) {
+          controller.enqueue(payload);
+          return;
+        }
+      }
+      controller.close();
+    },
+  });
+
+  return {
+    audioStream,
+    mimeType: candidate.mimeType,
+    itag: candidate.itag,
+  };
+}
+
+export async function resolveLiveHttpStream(
+  videoId: string,
+  opts: { clientId?: string; preferredItag?: number; signal?: AbortSignal } = {},
+): Promise<{ audioStream: ReadableStream<Uint8Array>; mimeType: string; itag: number }> {
+  if (opts.signal?.aborted) {
+    throw new ResolverError("Client aborted live stream", 499, "common");
+  }
+  if (opts.clientId) {
+    const hit = liveCandidateCache.get(`${videoId}:${opts.clientId}`);
+    if (hit) {
+      try {
+        return await openLiveSegmentStream(hit.live, opts.signal);
+      } catch (err) {
+        liveCandidateCache.delete(`${videoId}:${opts.clientId}`);
+        if (opts.signal?.aborted) {
+          throw new ResolverError("Client aborted live stream", 499, "common");
+        }
+        log.warn("live", "cached candidate failed, retrying fresh player", {
+          id: videoId,
+          client: hit.live.client.id,
+          error: errMsg(err),
+        });
+      }
+    }
+  }
+
+  const candidates = selectClients(opts.clientId, false);
+  const errors: string[] = [];
+  let firstSabr: SabrCandidate | undefined;
+
+  for (const client of candidates) {
+    if (opts.signal?.aborted) {
+      throw new ResolverError("Client aborted live stream", 499, "common");
+    }
+    try {
+      const attempt = await runWithAuthRetry(client, (auth) =>
+        tryClientPlayback(client, videoId, auth, false),
+      );
+      if (!attempt) continue;
+      if (attempt.liveSegment) {
+        liveCandidateCache.set(`${videoId}:${attempt.liveSegment.client.id}`, {
+          live: attempt.liveSegment,
+          cachedUntil: Date.now() + SABR_CANDIDATE_TTL_MS,
+        });
+        return await openLiveSegmentStream(attempt.liveSegment, opts.signal);
+      }
+      if (attempt.sabr && !firstSabr) {
+        firstSabr = attempt.sabr;
+      }
+    } catch (err) {
+      if (opts.signal?.aborted) {
+        throw new ResolverError("Client aborted live stream", 499, "common");
+      }
+      errors.push(`${client.id}: ${errMsg(err)}`);
+    }
+  }
+
+  if (firstSabr) {
+    const sabr = await resolveSabrHttpStream(videoId, {
+      clientId: firstSabr.client.id,
+      preferredItag: opts.preferredItag ?? firstSabr.selectedFormat.itag,
+      signal: opts.signal,
+    });
+    return {
+      audioStream: sabr.audioStream,
+      mimeType: sabr.selectedFormat.mimeType ?? "audio/mp4",
+      itag: sabr.selectedFormat.itag,
+    };
+  }
+
+  throw new ResolverError(
+    errors.length > 0
+      ? `All live clients failed (${errors.join(" | ")})`
+      : `No live stream available for ${videoId}`,
+    502,
+    "suspicious",
+  );
+}
+
 function formatSabrDescriptor(
   videoId: string,
   sabr: SabrCandidate,
@@ -665,7 +941,7 @@ async function tryClientPlayback(
     throw new ResolverError("missing streamingData", 502, "suspicious");
   }
 
-  const isLive = Boolean(json?.videoDetails?.isLive);
+  const isLive = isLiveResponse(json);
   const potUsed = Boolean(poToken);
   const authSource =
     auth && ((client.supportsOAuth && auth.authorization) || (client.supportsCookie && auth.cookie))
@@ -737,11 +1013,14 @@ async function tryClientPlayback(
   const potAttested = Boolean(pot?.attested || process.env.WEBPO_URL?.trim());
   const tvOAuthSabrReady = !tvOAuth || Boolean(livingRoomPoTokenId && poToken);
   const directCandidates = sabrWanted ? [] : collectFormats(streaming);
-  if (directCandidates.length > 0) {
-    const chosen = pickBestFormat(directCandidates);
+  const liveCandidates = isLive
+    ? directCandidates.filter((f) => f.isAudioOnly && !f.mimeType.includes("webm"))
+    : directCandidates;
+  if (liveCandidates.length > 0) {
+    const chosen = pickBestFormat(liveCandidates);
     // Prefer SABR over progressive itag=18 when an attested WebPo (SPS=1) is ready
     // and (for OAuth TVHTML5) livingRoomPoTokenId + PoT succeeded; otherwise keep full-track itag=18.
-    if (!chosen.isAudioOnly && potAttested && tvOAuthSabrReady && sabrCandidate) {
+    if (!isLive && !chosen.isAudioOnly && potAttested && tvOAuthSabrReady && sabrCandidate) {
       return { sabr: sabrCandidate, pot: potUsed, auth: authSource, authKey, cipher: false };
     }
     cipherUsed = Boolean(chosen.signatureCipher);
@@ -761,31 +1040,58 @@ async function tryClientPlayback(
     const streamUrl = finalUrl.toString();
     const streamHeaders = { "User-Agent": client.userAgent };
 
-    let directOk = true;
-    if (client.verifyDirect) {
-      const probe = await probeDirectStream(streamUrl, streamHeaders);
-      directOk = probe.ok;
-      if (!probe.ok) {
-        log.debug("stream", "direct probe rejected", {
-          id: videoId,
-          client: client.id,
-          itag: chosen.itag,
-          status: probe.status,
-          error: probe.error,
-        });
+    if (isLive || isSegmentedLiveUrl(streamUrl)) {
+      const probe = await probeLiveSegmentStream(streamUrl, streamHeaders);
+      if (probe.ok) {
+        return {
+          liveSegment: {
+            client,
+            url: streamUrl,
+            headers: streamHeaders,
+            itag: chosen.itag,
+            mimeType: chosen.mimeType,
+          },
+          sabr: sabrCandidate,
+          pot: potUsed,
+          auth: authSource,
+          authKey,
+          cipher: cipherUsed,
+        };
       }
-    }
-
-    if (directOk) {
-      directStream = {
-        url: streamUrl,
-        format: "direct",
-        headers: streamHeaders,
+      log.debug("stream", "live segment probe rejected", {
+        id: videoId,
         client: client.id,
         itag: chosen.itag,
-        mimeType: chosen.mimeType,
-        expiresAt: Number.isFinite(expiresAt) ? expiresAt : undefined,
-      };
+        status: probe.status,
+        error: probe.error,
+      });
+    } else {
+      let directOk = true;
+      if (client.verifyDirect) {
+        const probe = await probeDirectStream(streamUrl, streamHeaders);
+        directOk = probe.ok;
+        if (!probe.ok) {
+          log.debug("stream", "direct probe rejected", {
+            id: videoId,
+            client: client.id,
+            itag: chosen.itag,
+            status: probe.status,
+            error: probe.error,
+          });
+        }
+      }
+
+      if (directOk) {
+        directStream = {
+          url: streamUrl,
+          format: "direct",
+          headers: streamHeaders,
+          client: client.id,
+          itag: chosen.itag,
+          mimeType: chosen.mimeType,
+          expiresAt: Number.isFinite(expiresAt) ? expiresAt : undefined,
+        };
+      }
     }
   }
 
@@ -800,6 +1106,24 @@ async function tryClientPlayback(
     throw new ResolverError("SABR response missing usable audio format", 422, "suspicious");
   }
   throw new ResolverError("no usable audio format URLs", 502, "suspicious");
+}
+
+async function probeLiveSegmentStream(
+  url: string,
+  headers: Record<string, string>,
+): Promise<{ ok: boolean; status?: number; error?: string }> {
+  try {
+    const res = await fetch(buildLiveSegmentUrl(url, 0), {
+      method: "GET",
+      headers,
+      signal: AbortSignal.timeout(4_000),
+    });
+    const ok = res.status === 200;
+    await res.body?.cancel().catch(() => {});
+    return ok ? { ok: true, status: res.status } : { ok: false, status: res.status };
+  } catch (err) {
+    return { ok: false, error: errMsg(err) };
+  }
 }
 
 async function probeDirectStream(
@@ -1140,6 +1464,7 @@ async function fetchVideoMeta(client: ClientProfile, videoId: string, music = fa
 
     if (
       !getCachedStream(videoId) &&
+      !isLiveResponse(json) &&
       json?.playabilityStatus?.status === "OK" &&
       json?.streamingData
     ) {
@@ -1150,7 +1475,7 @@ async function fetchVideoMeta(client: ClientProfile, videoId: string, music = fa
           const resolvedRaw = chosen.url
             ? chosen.url
             : await resolveCipherFormat(chosen.signatureCipher!).catch(() => "");
-          if (resolvedRaw) {
+          if (resolvedRaw && !isSegmentedLiveUrl(resolvedRaw)) {
             const expireParam = new URL(resolvedRaw).searchParams.get("expire");
             const expiresAt = expireParam ? Number.parseInt(expireParam, 10) * 1000 : undefined;
             cacheDirectStream(videoId, {

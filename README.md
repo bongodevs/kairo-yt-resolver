@@ -63,6 +63,7 @@ curl http://127.0.0.1:8787/health
 - `GET /v1/resolve?identifier=<url-or-query>&playlistLimit=100` — resolves videos, playlists, mixes, and searches (`ytsearch:<query>`, `ytmsearch:<query>`)
 - `GET /v1/stream?id=<videoId>[&client=<id>][&sabr=1]` — returns a playable stream descriptor (`direct`, `hls`, or `sabr`)
 - `GET /v1/sabr?id=<videoId>[&client=<id>][&itag=251][&startMs=0]` — streams decrypted SABR audio with seek support
+- `GET /v1/live?id=<videoId>[&client=<id>][&itag=140]` — streams live segmented MP4 audio (or live SABR fallback)
 - `GET /v1/clients` — current client configuration; `PATCH /v1/clients[?save=1]` updates it; `POST /v1/clients/reload` reloads `clients.json`
 
 ### Cipher helpers

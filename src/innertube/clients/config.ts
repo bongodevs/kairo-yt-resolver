@@ -163,6 +163,10 @@ export function getClientsConfig(): ClientsJsonConfig {
   return activeConfig;
 }
 
+export function setClientsConfig(config: ClientsJsonConfig): void {
+  activeConfig = config;
+}
+
 export function reloadClientsConfig(): ClientsJsonConfig {
   activeConfig = loadInitialConfig();
   return activeConfig;

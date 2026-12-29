@@ -445,6 +445,11 @@ export class PoTokenService {
 }
 
 const service = new PoTokenService();
+let tokenDelegate: ((request: PoTokenRequest) => Promise<PoTokenBundle | null>) | undefined;
+
+export function setPoTokenDelegate(delegate: NonNullable<typeof tokenDelegate>) {
+  tokenDelegate = delegate;
+}
 
 export function potCacheStats() {
   return {
@@ -468,5 +473,5 @@ export function getPoToken(
   reqOrRefresh: PoTokenRequest | boolean = {},
 ): Promise<PoTokenBundle | null> {
   const req = typeof reqOrRefresh === "boolean" ? { refresh: reqOrRefresh } : reqOrRefresh;
-  return service.generate(req);
+  return tokenDelegate ? tokenDelegate(req) : service.generate(req);
 }

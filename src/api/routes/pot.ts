@@ -5,8 +5,9 @@ import {
   invalidatePoTokenCaches,
   invalidatePoTokenMinter,
 } from "../../pot/manager.ts";
+import type { WorkerPool } from "../../workers/pool.ts";
 
-async function handlePoToken(c: Context) {
+async function handlePoToken(c: Context, pool?: WorkerPool) {
   const body =
     c.req.method === "POST"
       ? ((await c.req.json().catch(() => ({}))) as Record<string, unknown>)
@@ -35,13 +36,14 @@ async function handlePoToken(c: Context) {
   const client = pick("client");
   const contentBinding = pick("contentBinding", "content_binding");
 
-  const pot = await getPoToken({
+  const request = {
     visitorData,
     videoId,
     client,
     contentBinding,
     refresh,
-  });
+  };
+  const pot = await (pool?.hasDedicatedPot ? pool.mint(request) : getPoToken(request));
 
   if (!pot) {
     return c.json({ message: "failed to mint YouTube poToken", severity: "suspicious" }, 502);
@@ -56,22 +58,24 @@ async function handlePoToken(c: Context) {
   });
 }
 
-export function potRoutes(): Hono {
+export function potRoutes(pool?: WorkerPool): Hono {
   const app = new Hono();
 
   for (const path of ["/token", "/generate", "/get_pot"]) {
-    app.get(path, handlePoToken);
-    app.post(path, handlePoToken);
+    app.get(path, (c) => handlePoToken(c, pool));
+    app.post(path, (c) => handlePoToken(c, pool));
   }
 
-  app.get("/ping", (c) => c.json({ ok: true, ...getPoTokenStatus() }));
-  app.get("/minter_cache", (c) => c.json(getPoTokenStatus()));
-  app.post("/invalidate_caches", (c) => {
-    invalidatePoTokenCaches();
+  app.get("/ping", (c) => c.json({ ok: true, ...(pool?.potStatus() ?? getPoTokenStatus()) }));
+  app.get("/minter_cache", (c) => c.json(pool?.potStatus() ?? getPoTokenStatus()));
+  app.post("/invalidate_caches", async (c) => {
+    if (pool) await pool.invalidate(false);
+    else invalidatePoTokenCaches();
     return c.json({ ok: true });
   });
-  app.post("/invalidate_it", (c) => {
-    invalidatePoTokenMinter();
+  app.post("/invalidate_it", async (c) => {
+    if (pool) await pool.invalidate(true);
+    else invalidatePoTokenMinter();
     return c.json({ ok: true });
   });
 

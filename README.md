@@ -23,6 +23,23 @@ bun run start
 
 `bun run dev` runs the same entry point with auto-reload. The service listens on `HOST`/`PORT` from `.env` (default `http://127.0.0.1:8787`). You can typecheck the source with `bunx tsc --noEmit`.
 
+## Worker pool
+
+The HTTP server distributes resolver, cipher, SABR and live streaming requests across persistent Bun worker threads using least-active-request scheduling. A dedicated PoToken pool serializes minting within each worker to protect BotGuard runtime state. PoToken results are cached centrally and concurrent requests for the same token share a pending mint. Requests for the same playback ID prefer the same worker when loads are equal, which helps reuse its caches. SABR and live audio responses stream with backpressure and client cancellation. Client configuration, authentication leases and OAuth updates are coordinated by the main thread.
+
+The pool reads these variables from `.env`.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `WORKER_COUNT` | CPU count minus one, between 1 and 4 | Number of worker threads |
+| `WORKER_CONCURRENCY` | `8` | Max active requests per worker, including audio streams |
+| `WORKER_QUEUE_SIZE` | `128` | Max waiting resolver requests across the pool |
+| `POT_WORKERS` | `1` | Dedicated PoToken workers, each running one mint at a time |
+| `POT_MAX_PENDING` | `256` | Max active and queued PoToken requests |
+| `POT_REQUEST_TIMEOUT` | `30000` | PoToken request deadline in milliseconds, including queue time |
+
+Requests receive HTTP 503 when the queue is full or a queued request waits longer than 30 seconds. PoToken requests receive HTTP 503 when the pending limit is reached or HTTP 504 when their deadline expires. A timed-out active mint is terminated and its worker replaced. Stopped or unresponsive workers are replaced automatically. Resolver workers have their own in-memory caches and each PoToken worker has its own BotGuard runtime, so increasing either worker count increases memory usage. Cipher artifacts remain in the shared disk cache.
+
 ## Docker hosting
 
 ### Docker Compose
@@ -54,7 +71,7 @@ docker run -d --name kairo-yt-resolver \
 curl http://127.0.0.1:8787/health
 ```
 
-`GET /health` returns the service status and cache counts. When `API_TOKEN` is set, send it as `Authorization: Bearer <token>` on every route except `/health`.
+`GET /health` returns service status, aggregate cache counts, and ready, active, and queued counts for both worker pools. It returns HTTP 503 while either pool has no ready workers. When `API_TOKEN` is set, send it as `Authorization: Bearer <token>` on every route except `/health`.
 
 ## API
 

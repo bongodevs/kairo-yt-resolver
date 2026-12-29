@@ -4,6 +4,17 @@ import { errMsg, log } from "../log.ts";
 import { ResolverError } from "../types.ts";
 
 export type AuthTarget = OauthClientType | "COOKIE";
+export type AuthAvailability = Record<AuthTarget, boolean> & { configured: boolean };
+
+let authDelegate: {
+  availability: () => AuthAvailability;
+  acquire: (target: AuthTarget, forceRefresh: boolean) => Promise<YoutubeAuthLease | null>;
+  report: (lease: YoutubeAuthLease, kind: AuthFailureKind, reason: string) => Promise<void>;
+} | undefined;
+
+export function setAuthDelegate(delegate: NonNullable<typeof authDelegate>) {
+  authDelegate = delegate;
+}
 
 const DEDICATED_PROVIDERS: Record<AuthTarget, string> = {
   TV: "youtube/tv",
@@ -165,6 +176,7 @@ function sharedProbedEmpty(target: AuthTarget): boolean {
 }
 
 export function hasAuthConfigured(): boolean {
+  if (authDelegate) return authDelegate.availability().configured;
   return Boolean(
     keysApiBase() ||
       getRefreshToken("TV") ||
@@ -177,6 +189,13 @@ export function hasAuthConfiguredFor(
   profile: Pick<ClientProfile, "supportsOAuth" | "oauthClient" | "supportsCookie">,
   mode?: "oauth" | "cookie",
 ): boolean {
+  if (authDelegate) {
+    const availability = authDelegate.availability();
+    return Boolean(
+      (mode !== "cookie" && profile.supportsOAuth && availability[profile.oauthClient ?? "TV"]) ||
+      (mode !== "oauth" && profile.supportsCookie && availability.COOKIE),
+    );
+  }
   const keys = keysApiBase();
   if (mode !== "cookie" && profile.supportsOAuth) {
     const oauthClient = profile.oauthClient ?? "TV";
@@ -204,6 +223,15 @@ export function hasAuthConfiguredFor(
     }
   }
   return false;
+}
+
+export function getAuthAvailability(): AuthAvailability {
+  return {
+    configured: hasAuthConfigured(),
+    TV: hasAuthConfiguredFor({ supportsOAuth: true, oauthClient: "TV" }),
+    VR: hasAuthConfiguredFor({ supportsOAuth: true, oauthClient: "VR" }),
+    COOKIE: hasAuthConfiguredFor({ supportsCookie: true }),
+  };
 }
 
 export function getTargetAuthStatus(target: AuthTarget) {
@@ -364,6 +392,7 @@ export async function getYoutubeAuth(
 ): Promise<YoutubeAuthLease | null> {
   const target: AuthTarget = typeof targetOrForce === "boolean" ? "TV" : targetOrForce;
   const forceRefresh = typeof targetOrForce === "boolean" ? targetOrForce : forceRefreshArg;
+  if (authDelegate) return authDelegate.acquire(target, forceRefresh);
   const state = targetStates[target];
   const now = Date.now();
 
@@ -425,6 +454,7 @@ export async function reportAuthFailure(
   reason: string,
 ): Promise<void> {
   if (!lease) return;
+  if (authDelegate) return authDelegate.report(lease, kind, reason);
   if (reportedLeases.has(lease)) return;
   reportedLeases.add(lease);
 
